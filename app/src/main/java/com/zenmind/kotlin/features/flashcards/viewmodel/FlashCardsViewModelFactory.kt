@@ -27,3 +27,23 @@ class FlashCardsViewModelFactory(
         }
     }
 }
+
+class FlashcardDetailViewModelFactory(
+    private val context: Context,
+    private val temaId: String
+) : ViewModelProvider.Factory {
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        val appContext = context.applicationContext
+        val db = AppDatabase.getInstance(appContext)
+        val repository = FlashCardsRepository(
+            dao = db.flashcardDao(),
+            context = appContext
+        )
+        @Suppress("UNCHECKED_CAST")
+        return when {
+            modelClass.isAssignableFrom(FlashcardDetailViewModel::class.java) ->
+                FlashcardDetailViewModel(repository, temaId) as T
+            else -> throw IllegalArgumentException("Unknown ViewModel: ${modelClass.name}")
+        }
+    }
+}

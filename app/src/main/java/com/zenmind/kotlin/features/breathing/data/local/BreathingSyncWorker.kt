@@ -27,24 +27,23 @@ class BreathingSyncWorker(
     override suspend fun doWork(): Result {
         val dao = AppDatabase.getInstance(applicationContext).breathingSessionDao()
 
+        // Verificación token autenticación
         val token = TokenStorage(applicationContext).getAccessToken()
         if (token.isNullOrBlank()) {
             android.util.Log.d("BreathingSyncWorker", "Token es NULO o VACIO")
             return Result.success()
         }
         val bearer = "Bearer $token"
-
         val service = ApiClient.retrofit.create(BreathingApiService::class.java)
 
-        // Limpiar sesiones corruptas con ejercicioId <= 0 de pruebas pasadas
-        dao.deleteInvalidSessions()
-
+        // Consultar Room sesiones pendientes
         val pending = dao.getPending()
         android.util.Log.d("BreathingSyncWorker", "Pendientes en Room: ${pending.size}")
         if (pending.isEmpty()) return Result.success()
 
         return try {
             for (session in pending) {
+                // Enviar al backend
                 val exerciseIdStr = session.ejercicioId.toString()
                 android.util.Log.d("BreathingSyncWorker", "Enviando sesion local id=${session.id}, ejercicioId=$exerciseIdStr")
                 val crear = service.crearSesion(
@@ -53,7 +52,12 @@ class BreathingSyncWorker(
                 )
                 android.util.Log.d("BreathingSyncWorker", "crearSesion HTTP code=${crear.code()}, isSuccessful=${crear.isSuccessful}")
                 if (!crear.isSuccessful) {
-                    android.util.Log.e("BreathingSyncWorker", "crearSesion errorBody=${crear.errorBody()?.string()}")
+                    val err = crear.errorBody()?.string()
+                    android.util.Log.e("BreathingSyncWorker", "crearSesion errorBody=$err")
+                    if (crear.code() == 404) {
+                        dao.markSynced(session.id)
+                        continue
+                    }
                     return Result.retry()
                 }
 
@@ -67,7 +71,7 @@ class BreathingSyncWorker(
                     return Result.retry()
                 }
 
-                // Estilo Flutter: Actualizar usageCount del ejercicio en el backend
+                // Actualizar usageCount del ejercicio en el backend
                 try {
                     val getEx = service.getEjercicio(bearer, exerciseIdStr)
                     if (getEx.isSuccessful) {
@@ -89,6 +93,7 @@ class BreathingSyncWorker(
                     android.util.Log.e("BreathingSyncWorker", "Error actualizando usageCount: ${ex.message}")
                 }
 
+                // Éxito, actualizar Room
                 dao.markSynced(session.id)
                 android.util.Log.d("BreathingSyncWorker", "Sesion id=${session.id} synced=1 EXITOSA")
             }

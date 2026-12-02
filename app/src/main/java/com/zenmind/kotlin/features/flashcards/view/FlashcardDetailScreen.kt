@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -41,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zenmind.kotlin.core.network.ConnectivityObserver
 import com.zenmind.kotlin.core.storage.TokenStorage
 import com.zenmind.kotlin.features.flashcards.model.FlashcardCardDto
 import com.zenmind.kotlin.features.flashcards.viewmodel.FlashcardDetailViewModel
@@ -76,6 +80,10 @@ fun FlashcardDetailScreen(
     val context = LocalContext.current
     val token = remember { TokenStorage(context).getAccessToken() ?: "" }
 
+    val isOnline by remember(context) {
+        ConnectivityObserver(context).onlineFlow
+    }.collectAsState(initial = true)
+
     LaunchedEffect(token) {
         viewModel.loadDetail(token)
     }
@@ -95,7 +103,14 @@ fun FlashcardDetailScreen(
                 ZenTopBar(title = "", onBack = onBack)
             }
 
-            Spacer(Modifier.height(24.dp))
+            if (!isOnline) {
+                Spacer(Modifier.height(8.dp))
+                Box(modifier = Modifier.padding(horizontal = 24.dp)) {
+                    OfflineNoticeBanner("Sin conexión: Mostrando tarjetas desde la caché local.")
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
 
             if (state.isLoading) {
                 Box(
@@ -137,6 +152,33 @@ fun FlashcardDetailScreen(
 
             Spacer(Modifier.height(24.dp))
         }
+    }
+}
+
+@Composable
+private fun OfflineNoticeBanner(text: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(ZenPeach.copy(alpha = 0.5f))
+            .border(1.dp, ZenOrange, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.CloudOff,
+            contentDescription = null,
+            tint = ZenLabel,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            color = ZenText,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

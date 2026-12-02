@@ -70,6 +70,7 @@ fun BreathingSessionScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
     val isOnline by remember(context) {
         ConnectivityObserver(context).onlineFlow
     }.collectAsState(initial = true)
@@ -93,16 +94,19 @@ fun BreathingSessionScreen(
         key1 = exerciseId
     ) {
         val repo = com.zenmind.kotlin.features.breathing.data.BreathingRepository(
-            dao = com.zenmind.kotlin.core.database.AppDatabase.getInstance(context).breathingSessionDao(),
-            exerciseDao = com.zenmind.kotlin.core.database.AppDatabase.getInstance(context).breathingExerciseDao(),
-            preferences = com.zenmind.kotlin.features.breathing.data.local.BreathingPreferences(context),
+            dao = com.zenmind.kotlin.core.database.AppDatabase.getInstance(context)
+                .breathingSessionDao(),
+            exerciseDao = com.zenmind.kotlin.core.database.AppDatabase.getInstance(context)
+                .breathingExerciseDao(),
+            preferences = com.zenmind.kotlin.features.breathing.data.local.BreathingPreferences(
+                context
+            ),
             context = context.applicationContext
         )
-        val catalog = repo.getExercises()
         val chosenId = if (exerciseId != -1) exerciseId else repo.getFavorite()
-        value = catalog.firstOrNull { it.id == chosenId }
-            ?: catalog.firstOrNull()
-            ?: BreathingCatalog.default()
+        value = chosenId?.let { repo.getExercise(it) }
+            ?: repo.getCachedExercises().firstOrNull()
+                    ?: BreathingCatalog.default()
     }
 
     Box(
