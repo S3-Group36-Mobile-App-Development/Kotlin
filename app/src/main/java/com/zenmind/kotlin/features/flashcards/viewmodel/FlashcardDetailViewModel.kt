@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 
 data class FlashcardDetailUiState(
     val tema: FlashcardTemaDto? = null,
-    val userReactions: Map<String, String> = emptyMap(), // flashcardId -> tipo ("LIKE" o "DISLIKE")
+    val userReactions: Map<String, String> = emptyMap(),
     val isLoading: Boolean = true
 )
 

@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.zenmind.kotlin.core.network.ApiClient
 import com.zenmind.kotlin.features.flashcards.data.local.FlashcardDao
+import com.zenmind.kotlin.features.flashcards.data.local.FlashcardReactionEntity
 import com.zenmind.kotlin.features.flashcards.data.local.FlashcardsSyncWorker
 import com.zenmind.kotlin.features.flashcards.model.FlashcardCardDto
 import com.zenmind.kotlin.features.flashcards.model.FlashcardTemaDto
@@ -24,6 +25,7 @@ import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
+import android.util.LruCache
 
 interface FlashcardsApiService {
     @GET("api/v1/flashcards/temas")
@@ -62,19 +64,23 @@ class FlashCardsRepository(
     private val dao: FlashcardDao,
     private val context: Context
 ) {
+    val detailCache = LruCache<String, FlashcardTemaDto>(10)
+
     private val service: FlashcardsApiService by lazy {
         ApiClient.retrofit.create(FlashcardsApiService::class.java)
     }
 
     suspend fun getTemas(categoria: String? = null): List<FlashcardTemaDto> {
         try {
-            android.util.Log.d("FlashcardsRepo", "Llamando GET /api/v1/flashcards/temas con categoria=$categoria")
             val response = service.getTemas(categoria)
-            android.util.Log.d("FlashcardsRepo", "getTemas code=${response.code()}, isSuccessful=${response.isSuccessful}")
             if (response.isSuccessful) {
                 response.body()?.let { temas ->
                     android.util.Log.d("FlashcardsRepo", "Temas recibidos de red: ${temas.size}")
-                    dao.upsertTemas(temas.map { it.toEntity() })
+
+                    // Reemplaza la cache completa
+                    dao.replaceAllTemas(temas.map { it.toEntity() })
+                    val vigentes = temas.map { it.id }.toSet()
+                    detailCache.snapshot().keys.filter { it !in vigentes }.forEach { detailCache.remove(it) }
                 }
             } else {
                 android.util.Log.e("FlashcardsRepo", "Error getTemas body: ${response.errorBody()?.string()}")
@@ -97,8 +103,10 @@ class FlashCardsRepository(
                     android.util.Log.d("FlashcardsRepo", "Tema detalle recibido: ${tema.titulo}, cards=${tema.cards?.size}")
                     dao.upsertTemas(listOf(tema.toEntity()))
                     tema.cards?.let { cards ->
-                        dao.upsertCards(cards.map { it.toEntity() })
+                        // Reemplaza las cards del tema
+                        dao.replaceCardsForTema(id, cards.map { it.toEntity() })
                     }
+                    detailCache.put(id, tema)
                     return tema
                 }
             } else {
@@ -107,6 +115,8 @@ class FlashCardsRepository(
         } catch (e: Exception) {
             android.util.Log.e("FlashcardsRepo", "Excepcion getTemaDetail: ${e.message}", e)
         }
+
+        detailCache.get(id)?.let { return it }
 
         // Fallback local desde Room
         val localTemas = dao.getAllTemas()
@@ -127,76 +137,60 @@ class FlashCardsRepository(
     }
 
     suspend fun getReacciones(token: String): Map<String, String> {
-        return try {
+        try {
             android.util.Log.d("FlashcardsRepo", "Llamando GET /api/v1/flashcards/reacciones con token=${token.take(8)}...")
             val response = service.getReacciones("Bearer $token")
             android.util.Log.d("FlashcardsRepo", "getReacciones code=${response.code()}, isSuccessful=${response.isSuccessful}")
             if (response.isSuccessful) {
                 val body = response.body()
                 android.util.Log.d("FlashcardsRepo", "Reacciones recibidas: ${body?.size}, list=$body")
-                body?.associate { it.flashcardId to it.tipo } ?: emptyMap()
+
+                val merged = (body?.associate { it.flashcardId to it.tipo } ?: emptyMap()).toMutableMap()
+                dao.getPendingReactions().forEach { pending ->
+                    if (pending.tipo == "DELETE") merged.remove(pending.flashcardId)
+                    else merged[pending.flashcardId] = pending.tipo
+                }
+                return merged
             } else {
                 android.util.Log.e("FlashcardsRepo", "Error getReacciones errorBody=${response.errorBody()?.string()}")
-                emptyMap()
             }
         } catch (e: Exception) {
             android.util.Log.e("FlashcardsRepo", "Excepcion getReacciones: ${e.message}", e)
-            emptyMap()
         }
+        // Fallback local. Reconstruye el estado desde la ultima reaccion
+        // guardada por card. Un "DELETE" significa sin reaccion.
+        val local = dao.getLocalReactions()
+            .filter { it.tipo != "DELETE" }
+            .associate { it.flashcardId to it.tipo }
+        android.util.Log.d("FlashcardsRepo", "Fallback reacciones locales: ${local.size}")
+        return local
     }
 
-    suspend fun likeCard(cardId: String, token: String): Boolean {
-        return try {
-            android.util.Log.d("FlashcardsRepo", "Llamando PUT /api/v1/flashcards/$cardId/reaccion con LIKE")
-            val response = service.upsertReaccion(
-                authorization = "Bearer $token",
-                id = cardId,
-                request = ReaccionRequest(tipo = "LIKE")
-            )
-            android.util.Log.d("FlashcardsRepo", "likeCard code=${response.code()}, success=${response.isSuccessful}")
-            if (!response.isSuccessful) {
-                android.util.Log.e("FlashcardsRepo", "likeCard errorBody=${response.errorBody()?.string()}")
-            }
-            response.isSuccessful
-        } catch (e: Exception) {
-            android.util.Log.e("FlashcardsRepo", "Excepcion likeCard: ${e.message}", e)
-            false
-        }
-    }
+    /**
+     * Registra una reaccion de forma offline-first. La guarda como
+     * pendiente en Room y encola el worker, que la envia al backend
+     * cuando haya red. La escritura local nunca falla, asi que la
+     * reaccion no se pierde aunque no haya conexion.
+     */
+    suspend fun likeCard(cardId: String, token: String): Boolean =
+        enqueueReaction(cardId, "LIKE")
 
-    suspend fun dislikeCard(cardId: String, token: String): Boolean {
-        return try {
-            android.util.Log.d("FlashcardsRepo", "Llamando PUT /api/v1/flashcards/$cardId/reaccion con DISLIKE")
-            val response = service.upsertReaccion(
-                authorization = "Bearer $token",
-                id = cardId,
-                request = ReaccionRequest(tipo = "DISLIKE")
-            )
-            android.util.Log.d("FlashcardsRepo", "dislikeCard code=${response.code()}, success=${response.isSuccessful}")
-            if (!response.isSuccessful) {
-                android.util.Log.e("FlashcardsRepo", "dislikeCard errorBody=${response.errorBody()?.string()}")
-            }
-            response.isSuccessful
-        } catch (e: Exception) {
-            android.util.Log.e("FlashcardsRepo", "Excepcion dislikeCard: ${e.message}", e)
-            false
-        }
-    }
+    suspend fun dislikeCard(cardId: String, token: String): Boolean =
+        enqueueReaction(cardId, "DISLIKE")
 
-    suspend fun removeReaction(cardId: String, token: String): Boolean {
+    suspend fun removeReaction(cardId: String, token: String): Boolean =
+        enqueueReaction(cardId, "DELETE")
+
+    private suspend fun enqueueReaction(cardId: String, tipo: String): Boolean {
         return try {
-            android.util.Log.d("FlashcardsRepo", "Llamando DELETE /api/v1/flashcards/$cardId/reaccion")
-            val response = service.deleteReaccion(
-                authorization = "Bearer $token",
-                id = cardId
+            val id = dao.insertReaction(
+                FlashcardReactionEntity(flashcardId = cardId, tipo = tipo)
             )
-            android.util.Log.d("FlashcardsRepo", "removeReaction code=${response.code()}, success=${response.isSuccessful}")
-            if (!response.isSuccessful) {
-                android.util.Log.e("FlashcardsRepo", "removeReaction errorBody=${response.errorBody()?.string()}")
-            }
-            response.isSuccessful
+            android.util.Log.d("FlashcardsRepo", "Reaccion guardada en Room id=$id, card=$cardId, tipo=$tipo")
+            enqueueReactionSync()
+            true
         } catch (e: Exception) {
-            android.util.Log.e("FlashcardsRepo", "Excepcion removeReaction: ${e.message}", e)
+            android.util.Log.e("FlashcardsRepo", "Excepcion encolando reaccion: ${e.message}", e)
             false
         }
     }
@@ -213,7 +207,7 @@ class FlashCardsRepository(
 
         WorkManager.getInstance(context).enqueueUniqueWork(
             "flashcards_reaction_sync",
-            ExistingWorkPolicy.REPLACE,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request
         )
     }

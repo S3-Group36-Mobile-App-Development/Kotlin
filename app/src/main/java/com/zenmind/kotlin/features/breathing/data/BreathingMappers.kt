@@ -6,7 +6,7 @@ import com.zenmind.kotlin.features.breathing.model.BreathingPhase
 import com.zenmind.kotlin.features.breathing.model.BreathingStep
 
 fun EjercicioDto.toEntity(): BreathingExerciseEntity = BreathingExerciseEntity(
-    id = id.toInt(),
+    id = id.toIntOrNull() ?: 1,
     titulo = titulo,
     descripcion = descripcion,
     duracion = duracion,

@@ -31,10 +31,11 @@ class FlashcardsSyncWorker(
                     service.upsertReaccion(bearer, reaction.flashcardId, ReaccionRequest(reaction.tipo))
                 }
 
-                if (response.isSuccessful) {
-                    dao.markReactionSynced(reaction.id)
-                } else {
-                    return Result.retry() // Reintento con backoff exponencial si falla la red
+                when {
+                    response.isSuccessful -> dao.markReactionSynced(reaction.id)
+                    response.code() == 404 -> dao.markReactionSynced(reaction.id)
+
+                    else -> return Result.retry()
                 }
             }
             Result.success()

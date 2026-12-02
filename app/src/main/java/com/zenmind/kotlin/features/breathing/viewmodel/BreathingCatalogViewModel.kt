@@ -28,14 +28,30 @@ class BreathingCatalogViewModel (
 
     fun loadExercises() {
         viewModelScope.launch {
-            val exercises = repository.getExercises()
+            // 1. Pinta lo que haya en Room, sin esperar la red
+            val cached = repository.getCachedExercises()
             _uiState.update {
                 it.copy(
-                    exercises = exercises,
+                    exercises = cached,
+                    favoriteId = repository.getFavorite(),
+                    isLoading = cached.isEmpty()
+                )
+            }
+            // 2. Refresca desde la red y vuelve a pintar
+            val fresh = repository.refreshExercises()
+            _uiState.update {
+                it.copy(
+                    exercises = fresh,
                     favoriteId = repository.getFavorite(),
                     isLoading = false
                 )
             }
+        }
+    }
+
+    fun openExercise(id: Int, onReady: (BreathingExercise) -> Unit) {
+        viewModelScope.launch {
+            repository.getExercise(id)?.let(onReady)
         }
     }
 

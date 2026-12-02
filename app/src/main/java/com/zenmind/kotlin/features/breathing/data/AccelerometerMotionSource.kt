@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.sqrt
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 
 /**
     Lee el acelerometro del telefono y lo convierte a Still / Moving.
@@ -23,6 +26,11 @@ class AccelerometerMotionSource(context: Context) {
 
     fun motion(): Flow<MotionState> = callbackFlow {
         val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+        val sensorThread = HandlerThread("accelerometer-thread")
+        sensorThread.start()
+        val sensorLooper = sensorThread.looper ?: Looper.getMainLooper()
+        val handler = Handler(sensorLooper)
 
         val window = ArrayDeque<Float>()
 
@@ -49,12 +57,16 @@ class AccelerometerMotionSource(context: Context) {
             sensorManager.registerListener(
                 listener,
                 accelerometer,
-                SensorManager.SENSOR_DELAY_UI
+                SensorManager.SENSOR_DELAY_UI,
+                handler
             )
         } else {
             trySend(MotionState.Still)
         }
 
-        awaitClose { sensorManager.unregisterListener(listener) }
+        awaitClose {
+            sensorManager.unregisterListener(listener)
+            sensorThread.quitSafely()
+        }
     }.distinctUntilChanged()
 }

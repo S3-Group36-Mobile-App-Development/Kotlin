@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,16 +40,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.zenmind.kotlin.core.network.ConnectivityObserver
 import com.zenmind.kotlin.features.flashcards.model.FlashcardTemaDto
 import com.zenmind.kotlin.features.flashcards.viewmodel.FlashCardsViewModel
 import com.zenmind.kotlin.features.flashcards.viewmodel.FlashCardsViewModelFactory
 import com.zenmind.kotlin.ui.components.ZenTopBar
 import com.zenmind.kotlin.ui.theme.ShortStack
 import com.zenmind.kotlin.ui.theme.ZenCream
+import com.zenmind.kotlin.ui.theme.ZenLabel
 import com.zenmind.kotlin.ui.theme.ZenOrange
 import com.zenmind.kotlin.ui.theme.ZenPeach
 import com.zenmind.kotlin.ui.theme.ZenSubtle
 import com.zenmind.kotlin.ui.theme.ZenText
+import androidx.compose.runtime.collectAsState
 
 @Composable
 fun FlashcardsScreen(
@@ -58,9 +63,13 @@ fun FlashcardsScreen(
     )
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val isOnline by remember(context) {
+        ConnectivityObserver(context).onlineFlow
+    }.collectAsState(initial = true)
 
     LaunchedEffect(Unit) {
-        viewModel.loadTemas(null) // Carga todos los temas directamente desde el backend
+        viewModel.loadTemas(null)
     }
 
     Box(
@@ -78,6 +87,11 @@ fun FlashcardsScreen(
                 title = "FLASHCARDS",
                 onBack = onBack
             )
+
+            if (!isOnline) {
+                Spacer(Modifier.height(12.dp))
+                OfflineNoticeBanner("Sin conexión: Mostrando temas desde local.")
+            }
 
             Spacer(Modifier.height(24.dp))
 
@@ -106,6 +120,33 @@ fun FlashcardsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OfflineNoticeBanner(text: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(ZenPeach.copy(alpha = 0.5f))
+            .border(1.dp, ZenOrange, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.CloudOff,
+            contentDescription = null,
+            tint = ZenLabel,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            color = ZenText,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

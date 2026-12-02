@@ -6,6 +6,7 @@ import com.zenmind.kotlin.features.breathing.data.AccelerometerMotionSource
 import com.zenmind.kotlin.features.breathing.data.BreathingRepository
 import com.zenmind.kotlin.features.breathing.model.BreathingExercise
 import com.zenmind.kotlin.features.breathing.model.MotionState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.Dispatcher
 
 /**
  * Recorre las fases (inhala/sosten/exhala) segundo a segundo y
@@ -32,8 +34,11 @@ class BreathingViewModel(
 
     private var exercise: BreathingExercise? = null
     private var timerJob: Job? = null
-    private var movementPauseJob: Job? = null
     private var currentEjercicioId: Int = 1
+
+    private var cycleIndex = 1
+    private var stepIndex = 0
+    private var secondsRemaining = 0
 
     init {
         observeMotion()
@@ -44,11 +49,19 @@ class BreathingViewModel(
         val source = motionSource ?: return
         viewModelScope.launch {
             source.motion().collect { motion ->
-                _uiState.update {
-                    it.copy(
-                        message = if (motion == MotionState.Moving)
-                            "Apoya el teléfono o siéntate" else null
-                    )
+                val moving = motion == MotionState.Moving
+                when (_uiState.value.status) {
+                    SessionStatus.Idle -> {
+                        _uiState.update {
+                            it.copy(message = if (moving) "Apoya el teléfono o siéntate" else null)
+                        }
+                    }
+                    SessionStatus.Running -> {
+                        _uiState.update {
+                            it.copy(message = if (moving) "Apoya el teléfono o siéntate" else null)
+                        }
+                    }
+                    else -> Unit
                 }
             }
         }
@@ -58,6 +71,9 @@ class BreathingViewModel(
         this.exercise = exercise
         this.currentEjercicioId = exercise.id
         timerJob?.cancel()
+        cycleIndex = 1
+        stepIndex = 0
+        secondsRemaining = 0
         _uiState.value = BreathingUiState(
             status = SessionStatus.Running,
             totalCycles = exercise.cycles
@@ -69,23 +85,29 @@ class BreathingViewModel(
     private fun runSession() {
         val ex = exercise ?: return
         timerJob = viewModelScope.launch {
-            for (cycle in 1..ex.cycles) {
-                _uiState.update { it.copy(currentCycle = cycle) }
-                for (step in ex.steps) {
-                    _uiState.update { it.copy(phase = step.phase, secondsLeft = step.seconds) }
-                    for (second in step.seconds downTo 1) {
-                        _uiState.update { it.copy(secondsLeft = second, message = null) }
+            while ( cycleIndex <= ex.cycles ) {
+                _uiState.update { it.copy(currentCycle = cycleIndex) }
+                while ( stepIndex < ex.steps.size ) {
+                    val step = ex.steps[stepIndex]
+                    val startSecond = if ( secondsRemaining > 0 ) secondsRemaining else step.seconds
+                    _uiState.update { it.copy(phase = step.phase, secondsLeft = startSecond) }
+                    for ( second in startSecond downTo 1) {
+                        secondsRemaining = second
+                        _uiState.update { it.copy(secondsLeft = second) }
                         delay(1000)
                     }
+                    secondsRemaining = 0
+                    stepIndex++
                 }
+                stepIndex = 0
+                cycleIndex++
             }
             _uiState.update {
-                it.copy(status = SessionStatus.Finished, phase = null, secondsLeft = 0, message = "¡Sesión completada!.")
+                it.copy(status = SessionStatus.Finished, phase = null, secondsLeft = 0, message = "¡Sesión completada!")
             }
-            // La sesion termino, registra el uso (local + encola sync).
-            android.util.Log.d("BreathingSync", "Sesion terminada, guardando (repo=${repository != null})")
-            repository?.guardarSesion(ejercicioId = currentEjercicioId)
-            android.util.Log.d("BreathingSync", "guardarSesion llamado")
+            launch(Dispatchers.IO) {
+                repository?.guardarSesion(ejercicioId = currentEjercicioId)
+            }
         }
     }
 
@@ -103,7 +125,6 @@ class BreathingViewModel(
 
     fun finish() {
         timerJob?.cancel()
-        movementPauseJob?.cancel()
         _uiState.update {
             it.copy(status = SessionStatus.Finished, phase = null, secondsLeft = 0, message = null)
         }
@@ -111,7 +132,6 @@ class BreathingViewModel(
 
     override fun onCleared() {
         timerJob?.cancel()
-        movementPauseJob?.cancel()
         super.onCleared()
     }
 }

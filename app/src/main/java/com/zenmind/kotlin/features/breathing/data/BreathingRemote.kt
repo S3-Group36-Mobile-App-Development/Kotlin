@@ -24,9 +24,16 @@ import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.GET
 import java.util.concurrent.TimeUnit
+import android.util.LruCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-data class CrearSesionRequest(val ejercicioId: Any)
-data class SesionResponse(val id: Int)
+data class CrearSesionRequest(
+    val ejercicioId: Any
+)
+data class SesionResponse(
+    val id: Int
+)
 data class UpdateExerciseRequest(
     val usageCount: Int,
     val ratingCount: Int,
@@ -83,29 +90,60 @@ interface BreathingApiService {
     ): Response<EjercicioDto>
 }
 
-
 class BreathingRepository(
     private val dao: BreathingSessionDao,
     private val exerciseDao: BreathingExerciseDao,
     private val preferences: BreathingPreferences,
-    private val context: Context
+    private val context: Context,
 ) {
+    private val memoryCache = LruCache<Int, BreathingExercise>(20)
+
     private val service: BreathingApiService by lazy {
         ApiClient.retrofit.create(BreathingApiService::class.java)
     }
 
-    suspend fun getExercises(): List<BreathingExercise> {
+    /**
+     * Solo lee Room, pinta rádio, sirve sin red
+     */
+    suspend fun getCachedExercises(): List<BreathingExercise> = withContext(Dispatchers.IO) {
+        exerciseDao.getAll().map { it.toExercise() }
+    }
+
+    /**
+     * Intenta actualizar desde la red y devuelve lo que quedo en Room.
+     * */
+    suspend fun refreshExercises(): List<BreathingExercise> = withContext(Dispatchers.IO) {
         try {
             val response = service.getEjercicios()
             if (response.isSuccessful) {
                 response.body()?.let { dtos ->
-                    exerciseDao.upsertAll(dtos.map { it.toEntity() })
+                    exerciseDao.replaceAll(dtos.map { it.toEntity() })
                 }
             }
         } catch (e: Exception) {
-            android.util.Log.d("BreathingCache", "Sin red, usando cache: ${e.message}" )
+            android.util.Log.d("BreathingCache", "Sin red, usando cache: ${e.message}")
         }
-        return exerciseDao.getAll().map { it.toExercise() }
+        val exercises = exerciseDao.getAll().map { it.toExercise() }
+
+        val fav = preferences.getFavorite()
+        if (fav != null && exercises.none { it.id == fav }) {
+            preferences.clearFavorite()
+        }
+
+        // Mantiene la RAM alineada con Room
+        memoryCache.evictAll()
+        exercises.forEach { memoryCache.put(it.id, it) }
+        exercises
+    }
+
+    /**
+     * Busqueda por id: RAM primero, luego Room.
+     * */
+    suspend fun getExercise(id: Int): BreathingExercise? {
+        memoryCache.get(id)?.let { return it }
+        val fromDisk = withContext(Dispatchers.IO) { exerciseDao.getById(id)?.toExercise() }
+        fromDisk?.let { memoryCache.put(id, it) }
+        return fromDisk
     }
 
     fun getFavorite(): Int? = preferences.getFavorite()
@@ -116,8 +154,8 @@ class BreathingRepository(
     
     /**
      * Registra una sesion completada de forma local y encola la
-     * sincronizacion con el backend. La escritura en Room nunca falla;
-     * el envio al backend lo hace el worker cuando haya red.
+     * sincronizacion con el backend.
+     * El envio al backend lo hace el worker cuando haya red.
      */
     suspend fun guardarSesion(ejercicioId: Int) {
         val id = dao.insert(
